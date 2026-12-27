@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // EmailsService sends email and checks delivery.
@@ -50,6 +51,34 @@ type SendEmailResponse struct {
 	EmailUsage *EmailUsage `json:"email_usage"`
 }
 
+// BatchEmailResult is the result of one email in a batch.
+type BatchEmailResult struct {
+	// Index is the position of the email in the list you sent, from 0.
+	Index   int  `json:"index"`
+	Success bool `json:"success"`
+	// ID, MessageID and Status are set when the email was accepted.
+	ID        string `json:"id"`
+	MessageID string `json:"message_id"`
+	Status    string `json:"status"`
+	// StatusCode, Error and Errors are set when it was refused. StatusCode is the
+	// status it would have had if sent alone, e.g. 402 or 422.
+	StatusCode int                 `json:"status_code"`
+	Error      string              `json:"error"`
+	Errors     map[string][]string `json:"errors"`
+}
+
+// SendBatchResponse is the result of a batch.
+type SendBatchResponse struct {
+	// Success is true only when every email was accepted.
+	Success  bool `json:"success"`
+	Accepted int  `json:"accepted"`
+	Rejected int  `json:"rejected"`
+	// Results has one entry per email, in the order you sent them.
+	Results []BatchEmailResult `json:"results"`
+	// EmailUsage is set for live keys only.
+	EmailUsage *EmailUsage `json:"email_usage"`
+}
+
 // EmailRecipient is the delivery state of one recipient.
 type EmailRecipient struct {
 	Address string `json:"address"`
@@ -79,13 +108,14 @@ type Email struct {
 	Recipients []EmailRecipient `json:"recipients"`
 }
 
-// SendOption changes a single send.
+// SendOption changes a single Send or SendBatch.
 type SendOption func(*call)
 
 // WithIdempotencyKey makes a send safe to repeat: the same key returns the first
 // result for 24 hours and doesn't send again.
 func WithIdempotencyKey(key string) SendOption {
-	return func(r *call) { r.idempotencyKey = key }
+	// The API ignores a blank key, so retrying with one could send twice.
+	return func(r *call) { r.idempotencyKey = strings.TrimSpace(key) }
 }
 
 // Send sends an email. With a test key it is caught in your sandbox and never
@@ -96,6 +126,23 @@ func (s *EmailsService) Send(ctx context.Context, params *SendEmailParams, opts 
 		opt(&r)
 	}
 	out := new(SendEmailResponse)
+	if err := s.client.do(ctx, r, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SendBatch sends up to 100 separate emails in one request. Each one is checked on its
+// own, so some can be accepted while others are refused: a nil error doesn't mean that
+// every email was accepted, so look at Results. If no email was accepted, it fails with
+// the reasons in Error.Results. After a timeout or lost connection some may have gone out:
+// repeat the batch with the same idempotency key.
+func (s *EmailsService) SendBatch(ctx context.Context, emails []*SendEmailParams, opts ...SendOption) (*SendBatchResponse, error) {
+	r := call{method: http.MethodPost, path: batchPath, body: map[string]any{"emails": emails}}
+	for _, opt := range opts {
+		opt(&r)
+	}
+	out := new(SendBatchResponse)
 	if err := s.client.do(ctx, r, out); err != nil {
 		return nil, err
 	}

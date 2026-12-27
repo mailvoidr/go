@@ -130,6 +130,63 @@ func TestRetries(t *testing.T) {
 	}
 }
 
+func TestSendBatch(t *testing.T) {
+	c, calls := setup(t,
+		reply{status: 409},
+		reply{status: 202, body: `{"success":false,"accepted":1,"rejected":1,"results":[
+			{"index":0,"success":true,"id":"e1","message_id":null,"status":"queued"},
+			{"index":1,"success":false,"status_code":422,"error":"Bad from.","errors":{"from":["Bad from."]}}],
+			"email_usage":{"used":3,"limit":null,"remaining":null}}`},
+	)
+	res, err := c.Emails.SendBatch(ctx, []*SendEmailParams{msg, {From: "bad", To: []string{"c@d.com"}}}, WithIdempotencyKey("b1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Success || res.Accepted != 1 || res.Rejected != 1 || res.EmailUsage.Used != 3 || res.Results[0].ID != "e1" {
+		t.Fatalf("bad response: %+v", res)
+	}
+	if r := res.Results[1]; r.Index != 1 || r.Success || r.StatusCode != 422 || r.Error != "Bad from." || r.Errors["from"][0] != "Bad from." {
+		t.Fatalf("bad result: %+v", r)
+	}
+	got := (*calls)[1]
+	if got.uri != "/api/v1/mail/send/batch" || got.header.Get("Idempotency-Key") != "b1" {
+		t.Fatalf("bad request: %+v", got)
+	}
+	if emails := got.body["emails"].([]any); len(emails) != 2 || emails[1].(map[string]any)["from"] != "bad" {
+		t.Fatalf("bad body: %v", got.body)
+	}
+}
+
+func TestRefusedBatch(t *testing.T) {
+	c, _ := setup(t, reply{status: 402, body: `{"success":false,"accepted":0,"rejected":1,"results":[{"index":0,"success":false,"status_code":402,"error":"Plan limit reached."}]}`})
+	_, err := c.Emails.SendBatch(ctx, []*SendEmailParams{msg})
+	var e *Error
+	if !errors.As(err, &e) || e.StatusCode != 402 || e.Message != "Plan limit reached." || len(e.Results) != 1 || e.Results[0].StatusCode != 402 {
+		t.Fatalf("got %#v", err)
+	}
+
+	c, calls := setup(t, reply{status: 503})
+	if _, err := c.Emails.SendBatch(ctx, []*SendEmailParams{msg}, WithIdempotencyKey(" ")); err == nil || len(*calls) != 1 {
+		t.Fatalf("a batch without a key must never be retried: %v, %d calls", err, len(*calls))
+	}
+}
+
+func TestBatchTimeout(t *testing.T) {
+	c, _ := New("k")
+	if c.timeout != 30*time.Second || c.batchTimeout != 120*time.Second {
+		t.Fatal(c.timeout, c.batchTimeout)
+	}
+	c, _ = New("k", WithTimeout(time.Second))
+	if c.timeout != time.Second || c.batchTimeout != time.Second {
+		t.Fatal(c.timeout, c.batchTimeout)
+	}
+	c, _ = setup(t, reply{status: 200, delay: 200 * time.Millisecond})
+	c.batchTimeout = 20 * time.Millisecond
+	if _, err := c.Emails.SendBatch(ctx, []*SendEmailParams{msg}); err == nil || !strings.Contains(err.Error(), "timed out after 20ms") {
+		t.Fatal(err)
+	}
+}
+
 func TestTimeoutAndCancel(t *testing.T) {
 	c, _ := setup(t, reply{status: 200, delay: 200 * time.Millisecond})
 	c.timeout = 20 * time.Millisecond

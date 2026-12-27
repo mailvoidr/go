@@ -29,7 +29,13 @@ import (
 // Version is the SDK version, sent in the User-Agent header.
 const Version = "0.1.0"
 
-const defaultBaseURL = "https://api.mailvoidr.com/api/v1"
+const (
+	defaultBaseURL = "https://api.mailvoidr.com/api/v1"
+	defaultTimeout = 30 * time.Second
+	// A full batch takes longer than a single request.
+	defaultBatchTimeout = 120 * time.Second
+	batchPath           = "/mail/send/batch"
+)
 
 // Client talks to the Mailvoidr API. It is safe for concurrent use.
 type Client struct {
@@ -39,12 +45,13 @@ type Client struct {
 	// Sandbox needs a test key (mailvoidr_test_...).
 	Sandbox *SandboxService
 
-	apiKey     string
-	baseURL    string
-	timeout    time.Duration
-	maxRetries int
-	http       *http.Client
-	backoff    func(attempt int) time.Duration
+	apiKey       string
+	baseURL      string
+	timeout      time.Duration
+	batchTimeout time.Duration
+	maxRetries   int
+	http         *http.Client
+	backoff      func(attempt int) time.Duration
 }
 
 // Option changes a Client setting.
@@ -55,9 +62,10 @@ func WithBaseURL(baseURL string) Option {
 	return func(c *Client) { c.baseURL = baseURL }
 }
 
-// WithTimeout sets the time allowed for each attempt. Default 30 seconds; 0 means no limit.
+// WithTimeout sets the time allowed for each attempt. Default 30 seconds, or 120 for
+// Emails.SendBatch; 0 means no limit.
 func WithTimeout(d time.Duration) Option {
-	return func(c *Client) { c.timeout = d }
+	return func(c *Client) { c.timeout, c.batchTimeout = d, d }
 }
 
 // WithMaxRetries sets how often a request is retried after a network error, 429 or 5xx.
@@ -87,12 +95,13 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		apiKey:     apiKey,
-		baseURL:    defaultBaseURL,
-		timeout:    30 * time.Second,
-		maxRetries: 2,
-		http:       &http.Client{},
-		backoff:    defaultBackoff,
+		apiKey:       apiKey,
+		baseURL:      defaultBaseURL,
+		timeout:      defaultTimeout,
+		batchTimeout: defaultBatchTimeout,
+		maxRetries:   2,
+		http:         &http.Client{},
+		backoff:      defaultBackoff,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -128,6 +137,8 @@ type Error struct {
 	Message string
 	// Errors holds validation messages per field.
 	Errors map[string][]string
+	// Results says why each email was refused, when SendBatch had none accepted.
+	Results []BatchEmailResult
 	// Body is the raw response body.
 	Body []byte
 	// Err is the underlying error, if any.
@@ -163,15 +174,21 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 		endpoint += "?" + r.query.Encode()
 	}
 
+	timeout := c.timeout
+	if r.path == batchPath {
+		timeout = c.batchTimeout
+	}
 	attempts := 1
 	if r.method == http.MethodGet || r.idempotencyKey != "" {
 		attempts += c.maxRetries
 	}
 
 	for attempt := 1; ; attempt++ {
-		status, header, body, err := c.attempt(ctx, r, endpoint, payload)
+		status, header, body, err := c.attempt(ctx, r, endpoint, payload, timeout)
 
-		if attempt < attempts && ctx.Err() == nil && (err != nil || status == 429 || status >= 500) {
+		// 409: an earlier attempt with the same idempotency key is still running.
+		retryable := err != nil || status == 409 || status == 429 || status >= 500
+		if attempt < attempts && ctx.Err() == nil && retryable {
 			wait := c.backoff(attempt)
 			if s, convErr := strconv.Atoi(header.Get("Retry-After")); convErr == nil && s >= 0 {
 				if s > 30 {
@@ -194,7 +211,7 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 			case ctx.Err() != nil:
 				return &Error{Message: "request was canceled: " + ctx.Err().Error(), Err: ctx.Err()}
 			case errors.Is(err, context.DeadlineExceeded):
-				return &Error{Message: fmt.Sprintf("request timed out after %s", c.timeout), Err: err}
+				return &Error{Message: fmt.Sprintf("request timed out after %s", timeout), Err: err}
 			default:
 				return &Error{Message: "could not reach Mailvoidr: " + err.Error(), Err: err}
 			}
@@ -212,10 +229,10 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 	}
 }
 
-func (c *Client) attempt(ctx context.Context, r call, endpoint string, payload []byte) (int, http.Header, []byte, error) {
-	if c.timeout > 0 {
+func (c *Client) attempt(ctx context.Context, r call, endpoint string, payload []byte, timeout time.Duration) (int, http.Header, []byte, error) {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
@@ -265,6 +282,9 @@ func newAPIError(status int, body []byte) *Error {
 	if json.Unmarshal(data["errors"], &e.Errors) != nil {
 		e.Errors = nil
 	}
+	if json.Unmarshal(data["results"], &e.Results) != nil {
+		e.Results = nil
+	}
 
 	switch {
 	case status >= 300 && status < 400:
@@ -283,8 +303,11 @@ func newAPIError(status int, body []byte) *Error {
 		for _, field := range fields {
 			if len(e.Errors[field]) > 0 {
 				e.Message = e.Errors[field][0]
-				break
+				return e
 			}
+		}
+		if len(e.Results) > 0 && e.Results[0].Error != "" {
+			e.Message = e.Results[0].Error
 		}
 	}
 	return e

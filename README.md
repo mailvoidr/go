@@ -55,6 +55,32 @@ With an idempotency key, a retry returns the first result and doesn't send again
 client.Emails.Send(ctx, params, mailvoidr.WithIdempotencyKey("welcome-"+userID))
 ```
 
+### Send many emails at once
+
+`SendBatch` sends up to 100 separate emails in one request. Each email is checked on its own, so one bad email doesn't stop the rest:
+
+```go
+batch, err := client.Emails.SendBatch(ctx, []*mailvoidr.SendEmailParams{
+	{From: "hello@yourdomain.com", To: []string{"jane@example.com"}, Subject: "Hi Jane", Text: "Hello"},
+	{From: "hello@yourdomain.com", To: []string{"sam@example.com"}, Subject: "Hi Sam", Text: "Hello"},
+}, mailvoidr.WithIdempotencyKey("welcome-batch-1")) // the key is optional
+if err != nil {
+	log.Fatal(err)
+}
+
+for _, result := range batch.Results {
+	if result.Success {
+		fmt.Println(result.Index, result.ID)
+	} else {
+		fmt.Println(result.Index, result.Error)
+	}
+}
+```
+
+Results come back in the order you sent the emails. If no email was accepted, you get an error with the results in `apiErr.Results`.
+
+A timeout or a lost connection also returns an error, and then some emails may already be on their way. Use an idempotency key, and send the same batch again with the same key: emails that went out are not sent twice.
+
 ## Test in the sandbox
 
 Use a test key (`mailvoidr_test_...`). Every email is caught in your sandbox and never reaches a real inbox:
@@ -105,7 +131,7 @@ if errors.As(err, &apiErr) {
 
 ```go
 client, err := mailvoidr.New(key,
-	mailvoidr.WithTimeout(10*time.Second), // per attempt, default 30s
+	mailvoidr.WithTimeout(10*time.Second), // per attempt, default 30s (120s for SendBatch)
 	mailvoidr.WithMaxRetries(3),           // for network errors, 429 and 5xx, default 2
 	mailvoidr.WithHTTPClient(myClient),
 	mailvoidr.WithBaseURL("https://api.mailvoidr.com/api/v1"),
