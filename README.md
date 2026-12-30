@@ -40,6 +40,25 @@ func main() {
 
 The `From` domain must be verified in your workspace. To send a saved template, set `TemplateID` and `Variables` instead of `HTML` and `Text`.
 
+### Attachments
+
+```go
+pdf, err := os.ReadFile("invoice.pdf")
+if err != nil {
+	log.Fatal(err)
+}
+
+client.Emails.Send(ctx, &mailvoidr.SendEmailParams{
+	From:        "hello@yourdomain.com",
+	To:          []string{"jane@example.com"},
+	Subject:     "Your invoice",
+	HTML:        "<p>Your invoice is attached.</p>",
+	Attachments: []mailvoidr.Attachment{{Filename: "invoice.pdf", Content: pdf}},
+})
+```
+
+Files can be up to 10 MB in total per email, or per batch. To show a picture inside the HTML, give it a `ContentID` and use it as the image source: `<img src="cid:logo">`.
+
 ### Check delivery
 
 ```go

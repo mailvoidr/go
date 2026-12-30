@@ -10,6 +10,18 @@ import (
 // EmailsService sends email and checks delivery.
 type EmailsService struct{ client *Client }
 
+// Attachment is a file on an email.
+type Attachment struct {
+	// Filename is the name the recipient sees, e.g. "invoice.pdf".
+	Filename string `json:"filename"`
+	// Content is the file itself. It is sent as base64 for you.
+	Content []byte `json:"content"`
+	// ContentType is worked out from Filename when empty.
+	ContentType string `json:"content_type,omitempty"`
+	// ContentID shows the file inside the HTML instead, as <img src="cid:your-id">.
+	ContentID string `json:"content_id,omitempty"`
+}
+
 // SendEmailParams describes an email. Set HTML, Text or both, or use TemplateID instead.
 type SendEmailParams struct {
 	// From is "hello@yourdomain.com" or "Acme <hello@yourdomain.com>".
@@ -32,6 +44,8 @@ type SendEmailParams struct {
 	Variables   map[string]any `json:"variables,omitempty"`
 	TrackOpens  bool           `json:"track_opens,omitempty"`
 	TrackClicks bool           `json:"track_clicks,omitempty"`
+	// Attachments can be up to 10 MB in total.
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // EmailUsage is your plan's email use. Limit and Remaining are nil when unlimited.

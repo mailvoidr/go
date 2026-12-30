@@ -270,3 +270,21 @@ func TestAPIKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttachments(t *testing.T) {
+	c, calls := setup(t, reply{status: 202, body: `{"id":"e1"}`}, reply{status: 202, body: `{"id":"e2"}`})
+	params := *msg
+	params.Attachments = []Attachment{{Filename: "a.pdf", Content: []byte{0, 255}}, {Filename: "b.png", Content: []byte("hi"), ContentID: "logo"}}
+	for _, p := range []*SendEmailParams{&params, msg} {
+		if _, err := c.Emails.Send(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := json.Marshal((*calls)[0].body["attachments"])
+	if string(got) != `[{"content":"AP8=","filename":"a.pdf"},{"content":"aGk=","content_id":"logo","filename":"b.png"}]` {
+		t.Fatalf("bad attachments: %s", got)
+	}
+	if _, ok := (*calls)[1].body["attachments"]; ok {
+		t.Fatal("attachments sent for an email without any")
+	}
+}
