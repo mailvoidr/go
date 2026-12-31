@@ -44,6 +44,8 @@ type SendEmailParams struct {
 	Variables   map[string]any `json:"variables,omitempty"`
 	TrackOpens  bool           `json:"track_opens,omitempty"`
 	TrackClicks bool           `json:"track_clicks,omitempty"`
+	// Headers are extra headers, e.g. "List-Unsubscribe". Up to 50.
+	Headers map[string]string `json:"headers,omitempty"`
 	// Attachments can be up to 10 MB in total.
 	Attachments []Attachment `json:"attachments,omitempty"`
 }

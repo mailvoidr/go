@@ -59,6 +59,22 @@ client.Emails.Send(ctx, &mailvoidr.SendEmailParams{
 
 Files can be up to 10 MB in total per email, or per batch. To show a picture inside the HTML, give it a `ContentID` and use it as the image source: `<img src="cid:logo">`.
 
+### Headers
+
+Add headers of your own, such as `List-Unsubscribe`, or `References` and `In-Reply-To` to keep a reply in its thread:
+
+```go
+client.Emails.Send(ctx, &mailvoidr.SendEmailParams{
+	From:    "hello@yourdomain.com",
+	To:      []string{"jane@example.com"},
+	Subject: "Our news",
+	HTML:    "<p>Hello</p>",
+	Headers: map[string]string{"List-Unsubscribe": "<https://yourdomain.com/unsubscribe/42>"},
+})
+```
+
+Up to 50 per email. Headers Mailvoidr sets itself, such as `From`, `Subject` and `Message-ID`, are refused.
+
 ### Check delivery
 
 ```go

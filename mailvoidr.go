@@ -27,7 +27,7 @@ import (
 )
 
 // Version is the SDK version, sent in the User-Agent header.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 const (
 	defaultBaseURL = "https://api.mailvoidr.com/api/v1"

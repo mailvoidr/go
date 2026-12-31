@@ -288,3 +288,21 @@ func TestAttachments(t *testing.T) {
 		t.Fatal("attachments sent for an email without any")
 	}
 }
+
+func TestHeaders(t *testing.T) {
+	c, calls := setup(t, reply{status: 202, body: `{"id":"e1"}`}, reply{status: 202, body: `{"id":"e2"}`})
+	params := *msg
+	params.Headers = map[string]string{"References": "<1@b.com>"}
+	for _, p := range []*SendEmailParams{&params, msg} {
+		if _, err := c.Emails.Send(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := (*calls)[0].body["headers"].(map[string]any)
+	if len(got) != 1 || got["References"] != "<1@b.com>" {
+		t.Fatalf("bad headers: %v", got)
+	}
+	if _, ok := (*calls)[1].body["headers"]; ok {
+		t.Fatal("headers sent for an email without any")
+	}
+}
